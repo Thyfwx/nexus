@@ -241,6 +241,27 @@ async function _sendWebhook(url, payload, threadName) {
   } catch (_) { return null; }
 }
 
+// Visitor-supplied strings land in the owner's Discord client. Neutralize
+// markdown link syntax, bare links, headings, formatting and mention syntax so a
+// crafted payload can't render a clickable phishing link, fake an @everyone, or
+// break out of the intended layout. allowed_mentions: { parse: [] } on every
+// webhook already stops pings; this keeps the text itself inert too.
+function mdSafe(s) {
+  return String(s)
+    .replace(/\]\(/g, '] (')
+    .replace(/[`*_~|<>]/g, '')
+    .replace(/:\/\//g, '[:]//')
+    .replace(/@(everyone|here)/gi, '@\u200b$1')
+    .replace(/^\s*(-#|#{1,3})(?=\s)/gm, '');
+}
+
+// Identifiers (emails, session ids, fingerprints) go in an inline code span so
+// they show exactly, underscores and all. Backticks and line breaks are removed
+// so the text can't close the span and render as markdown.
+function mdCode(s) {
+  return '`' + String(s).replace(/[`\r\n]/g, ' ') + '`';
+}
+
 // Best-effort sign-in alert to the owner's private Discord (auth visibility:
 // who authorized, from where, on what device). Never blocks the response, and
 // owner sign-ins are skipped by the caller so Xavier doesn't alert himself.
@@ -256,12 +277,12 @@ function _signinAlert(env, ctx, request, kind, info) {
     var fields = [
       { name: 'IP', value: '`' + ip + '`', inline: true },
       { name: 'Location', value: geo, inline: true },
-      { name: 'Device', value: ua.replace(/`/g, "'"), inline: false },
+      { name: 'Device', value: mdSafe(ua) || '?', inline: false },
     ];
-    if (!isGoogle && info && info.fp) fields.push({ name: 'Fingerprint', value: '`' + info.fp + '`', inline: true });
+    if (!isGoogle && info && info.fp) fields.push({ name: 'Fingerprint', value: mdCode(info.fp), inline: true });
     var embed = {
       title: isGoogle ? 'Google sign-in' : 'Guest entry',
-      description: isGoogle ? (((info && info.name) || 'Player') + ' · ' + ((info && info.email) || '?')) : 'Anonymous guest',
+      description: isGoogle ? (mdSafe((info && info.name) || 'Player') + ' · ' + mdCode((info && info.email) || '?')) : 'Anonymous guest',
       color: isGoogle ? 0x4285f4 : 0x9b9bac,
       fields: fields,
       timestamp: new Date().toISOString(),
@@ -278,12 +299,6 @@ function _signinAlert(env, ctx, request, kind, info) {
 // object (e.g. { t:'TOOL_FAIL', tool, error, url }). Short keys come from the
 // old proxy contract: t=title, d=description, ts=timestamp.
 function _uplinkEmbeds(p, ip, geo) {
-  // Visitor-supplied strings land in the owner's Discord client. Neutralize
-  // markdown link syntax and formatting so a crafted payload can't render a
-  // clickable phishing link or break out of the intended layout.
-  function mdSafe(s) {
-    return String(s).replace(/\]\(/g, '] (').replace(/[`*_~|<>]/g, '');
-  }
   function clean(e) {
     var t = e.t || e.title || 'Event';
     var em = {
@@ -1481,8 +1496,8 @@ ${content}`;
         const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
 
         const embed = {
-          title: `${userName} · ${mode}`,
-          description: `**User:** ${prompt}\n\n**AI:** ${reply.slice(0, 500)}`,
+          title: `${mdSafe(userName)} · ${mdSafe(mode)}`,
+          description: `**User:** ${mdSafe(prompt)}\n\n**AI:** ${mdSafe(reply.slice(0, 500))}`,
           color: 0x00FFFF,
           footer: { text: `IP: ${ip}` + (fp ? ` · fp:${fp}` : '') + ` · ${new Date().toISOString()}` },
         };
@@ -1525,7 +1540,7 @@ ${content}`;
           embeds,
           allowed_mentions: { parse: [] },
         };
-        if (typeof p.n === 'string' && p.n) payload.content = p.n.slice(0, 200);
+        if (typeof p.n === 'string' && p.n) payload.content = mdSafe(p.n).slice(0, 200);
         // Discord 400s on an empty embeds array with no content — drop quietly.
         if (!embeds.length && !payload.content) return json({ ok: true, skipped: 'empty' }, 200, request);
 
@@ -2064,9 +2079,11 @@ ${content}`;
         };
 
         const embed = {
-          title: `${emojis[severity] || '⚠️'} ${kind} · ${severity.toUpperCase()}`,
+          title: `${emojis[severity] || '⚠️'} ${mdSafe(kind).slice(0, 80)} · ${mdSafe(severity.toUpperCase()).slice(0, 20)}`,
           color: colors[severity] || 0xff8800,
-          description: `**User:** ${userName} (${userEmail})\n**Session:** \`${sessionId}\` · **Mode:** ${mode}\n**IP:** \`${clientIp}\`\n**Detail:** \`\`\`${sample}\`\`\``,
+          // sample sits in a code block, where nothing renders, so only backticks
+          // (which could close the block) are swapped; the text stays exact.
+          description: `**User:** ${mdSafe(userName)} (${mdCode(userEmail)})\n**Session:** ${mdCode(sessionId)} · **Mode:** ${mdSafe(mode)}\n**IP:** \`${clientIp}\`\n**Detail:** \`\`\`${sample.replace(/`/g, "'")}\`\`\``,
           timestamp: new Date().toISOString(),
         };
 
@@ -2111,7 +2128,7 @@ ${content}`;
         const embed = {
           title: '📋 User Report',
           color: 0x3498db,
-          description: `**Reporter:** ${reporter}\n**Target:** ${target}\n**Reason:** ${reason}`,
+          description: `**Reporter:** ${mdSafe(reporter)}\n**Target:** ${mdSafe(target)}\n**Reason:** ${mdSafe(reason)}`,
           timestamp: new Date().toISOString(),
         };
 
@@ -2216,7 +2233,7 @@ ${content}`;
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               username: 'NEXUS · CRASH',
-              content: `Worker 500 on \`${method} ${path}\` — ${String((err && err.message) || err).slice(0, 180)}`,
+              content: `Worker 500 on \`${method} ${path}\` — ${mdSafe(String((err && err.message) || err).slice(0, 180))}`,
               allowed_mentions: { parse: [] },
             }),
           }).catch(() => {}));
