@@ -587,6 +587,7 @@ export default {
       // webhook posters) are unaffected. Read-only dev GETs stay owner-gated + CORS.
       if (method === 'POST' &&
           (path.startsWith('/api/dev/') ||
+           path === '/auth/guest' || // else any site can swap a visitor's session for a guest one
            path === '/api/leaderboard/submit' ||
            path === '/api/me/handle' ||
            path === '/api/me/confirm-adult' ||
