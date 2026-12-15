@@ -1004,11 +1004,12 @@ export default {
                   gemHistory.push({ role, parts: [{ text: m.content }] });
                 }
               }
+              // Key goes in a header, not ?key=, so it can't leak via logged URLs or fetch errors.
               const res = await fetch(
-                `https://generativelanguage.googleapis.com/v1beta/models/${model.id}:generateContent?key=${apiKey}`,
+                `https://generativelanguage.googleapis.com/v1beta/models/${model.id}:generateContent`,
                 {
                   method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
+                  headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
                   body: JSON.stringify({
                     systemInstruction: { parts: [{ text: systemPrompt }] },
                     contents: gemHistory,
