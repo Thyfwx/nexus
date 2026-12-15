@@ -376,9 +376,72 @@ async function _pollinationsGenerate(prompt) {
   return { image_b64: b64, source: 'pollinations:flux' };
 }
 
+// ── Rate-limit identity for a client IP ────────────────────────────────────
+// An IPv6 client usually gets a whole /64, so keying limits on the full address
+// lets it rotate addresses and dodge every per-IP cap. Key IPv6 by its /64
+// instead. IPv4-mapped IPv6 (::ffff:a.b.c.d) counts as that IPv4 address. IPv4
+// and anything that isn't an IP ('unknown', '') come back unchanged.
+
+// Parse an IPv6 address (full, '::'-compressed, or with a dotted IPv4 tail)
+// into its 8 16-bit groups, or return null if it isn't one.
+function _parseIPv6(addr) {
+  let s = String(addr).trim().toLowerCase();
+  const zone = s.indexOf('%');
+  if (zone !== -1) s = s.slice(0, zone);
+  if (!s.includes(':')) return null;
+  let tail = [];
+  const lastColon = s.lastIndexOf(':');
+  const last = s.slice(lastColon + 1);
+  if (last.includes('.')) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(last);
+    if (!m) return null;
+    const b = m.slice(1).map(Number);
+    if (b.some((x) => x > 255)) return null;
+    tail = [(b[0] << 8) | b[1], (b[2] << 8) | b[3]];
+    s = s.slice(0, lastColon + 1);
+    if (!s.endsWith('::')) s = s.slice(0, -1);
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const groups = (part) => (part === '' ? [] : part.split(':'));
+  const left = groups(halves[0]);
+  const right = halves.length === 2 ? groups(halves[1]) : [];
+  if (!left.concat(right).every((g) => /^[0-9a-f]{1,4}$/.test(g))) return null;
+  const need = 8 - tail.length;
+  let all;
+  if (halves.length === 2) {
+    const fill = need - left.length - right.length;
+    if (fill < 1) return null;
+    all = left.concat(Array(fill).fill('0'), right);
+  } else {
+    if (left.length !== need) return null;
+    all = left;
+  }
+  return all.map((g) => parseInt(g, 16)).concat(tail);
+}
+
+function _rateLimitIp(ip) {
+  const g = _parseIPv6(ip);
+  if (!g) return ip;
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) {
+    return [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255].join('.');
+  }
+  return g.slice(0, 4).map((x) => x.toString(16)).join(':') + '::/64';
+}
+
+// Limiter keys are '<prefix>:<ip>' or a bare IP. Apply _rateLimitIp to the IP
+// part. (Keep prefixes non-hex, e.g. 'chat', so they never parse as IPv6.)
+function _rateLimitKey(key) {
+  const s = String(key);
+  if (_parseIPv6(s)) return _rateLimitIp(s);
+  const i = s.indexOf(':');
+  return i === -1 ? s : s.slice(0, i + 1) + _rateLimitIp(s.slice(i + 1));
+}
+
 // ── Rate limiter (per-IP, in-memory — resets on redeploy) ──────────────────
 const _rateLimits = new Map();
 function _checkRateLimit(ip, maxPerMinute = 15) {
+  ip = _rateLimitKey(ip);
   const now = Date.now();
   const windowMs = 60000;
   let bucket = _rateLimits.get(ip);
@@ -405,7 +468,7 @@ function _checkRateLimit(ip, maxPerMinute = 15) {
 async function _kvRateLimit(env, key, maxPerMinute) {
   try {
     const minute = Math.floor(Date.now() / 60000);
-    const rlKey = `rl:${key}:${minute}`;
+    const rlKey = `rl:${_rateLimitKey(key)}:${minute}`;
     const cur = parseInt(await env.NEXUS_KV.get(rlKey) || '0', 10);
     if (cur >= maxPerMinute) return false;
     await env.NEXUS_KV.put(rlKey, String(cur + 1), { expirationTtl: 120 });
@@ -872,7 +935,7 @@ export default {
 
         // Daily cap for guests (no Google account) — heavy users must sign in. Owner + Google exempt.
         if (!isBotRequest && !isOwnerUser && !isGoogleUser) {
-          const dayKey = `chatday:${clientIp}:${Math.floor(Date.now() / 86400000)}`;
+          const dayKey = `chatday:${_rateLimitIp(clientIp)}:${Math.floor(Date.now() / 86400000)}`;
           const dayCount = parseInt(await env.NEXUS_KV.get(dayKey) || '0', 10);
           if (dayCount >= 40) {
             return json({ ok: false, error: 'Daily limit reached (40 messages). Sign in with Google to keep going.' }, 429, request);
@@ -1050,7 +1113,7 @@ export default {
           return json({ error: 'rate limited' }, 429, request);
         }
         // Daily per-IP cap so a scripted client can't pull blobs all day.
-        const stDayKey = `stday:${stIp}:${new Date().toISOString().slice(0, 10)}`;
+        const stDayKey = `stday:${_rateLimitIp(stIp)}:${new Date().toISOString().slice(0, 10)}`;
         const stDayCount = parseInt(await env.NEXUS_KV.get(stDayKey) || '0', 10);
         if (stDayCount >= 300) {
           return json({ error: 'rate limited' }, 429, request);
@@ -1289,7 +1352,7 @@ export default {
           return json({ error: 'rate limited' }, 429, request);
         }
         const day = new Date().toISOString().slice(0, 10);
-        const rateKey = `summary:ip:${clientIp}:${day}`;
+        const rateKey = `summary:ip:${_rateLimitIp(clientIp)}:${day}`;
         const count = parseInt(await env.NEXUS_KV.get(rateKey) || '0', 10);
         if (count >= 100) {
           return json({ error: 'Daily limit reached. Try again tomorrow.' }, 429, request);
@@ -1549,7 +1612,7 @@ ${content}`;
         // Per-IP daily submit cap — bounds KV write spam. Owner exempt.
         if (!isOwner(session, env)) {
           const day = new Date().toISOString().slice(0, 10);
-          const subKey = `lbsubmit:${submitIp}:${day}`;
+          const subKey = `lbsubmit:${_rateLimitIp(submitIp)}:${day}`;
           const subCount = parseInt(await env.NEXUS_KV.get(subKey) || '0', 10);
           if (subCount >= 120) return json({ ok: false, error: 'too many submissions today' }, 429, request);
           await env.NEXUS_KV.put(subKey, String(subCount + 1), { expirationTtl: 86400 * 2 });
@@ -1822,7 +1885,7 @@ ${content}`;
           if (imgUsed >= 15) {
             return json({ ok: false, error: 'Daily image quota reached (15/day). Try again tomorrow.' }, 429, request);
           }
-          imgIpKey = `imgquotaip:${imgIp}:${today}`;
+          imgIpKey = `imgquotaip:${_rateLimitIp(imgIp)}:${today}`;
           imgIpUsed = parseInt(await env.NEXUS_KV.get(imgIpKey) || '0');
           if (imgIpUsed >= 30) {
             return json({ ok: false, error: 'Daily image limit reached for this network. Try again tomorrow.' }, 429, request);
