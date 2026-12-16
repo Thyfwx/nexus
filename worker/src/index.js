@@ -589,6 +589,7 @@ export default {
           (path.startsWith('/api/dev/') ||
            path === '/api/leaderboard/submit' ||
            path === '/api/me/handle' ||
+           path === '/login/google/authorized' || // else any site can sign a visitor into the attacker's Google account
            path === '/api/me/confirm-adult' ||
            path === '/api/lockout/register')) {
         const _csrfOrigin = request.headers.get('Origin') || '';
