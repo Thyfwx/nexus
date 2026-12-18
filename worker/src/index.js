@@ -82,12 +82,46 @@ async function verifyJWT(token, secret) {
   } catch { return null; }
 }
 
-function getSession(request, env) {
+// The session cookie is host-only (__Host- prefix, no Domain), so it goes to api.thyfwxit.com and
+// nowhere else. It used to be set with Domain=.thyfwxit.com, which sent the 30-day token (the owner's
+// too) to every subdomain, including home-lab services behind the proxy. The old cookie is still
+// read so nobody is signed out; _withSessionCookieMigration moves it to the new name.
+const SESSION_COOKIE = '__Host-nexus_session';
+const LEGACY_SESSION_COOKIE = 'nexus_session';
+
+function _readCookie(request, name) {
   const cookies = request.headers.get('Cookie') || '';
-  const match = cookies.match(/nexus_session=([^;]+)/);
-  if (!match) return null;
+  for (const part of cookies.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return null;
+}
+
+function sessionCookie(token, maxAge) {
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=${maxAge}`;
+}
+
+function getSession(request, env) {
+  const token = _readCookie(request, SESSION_COOKIE) || _readCookie(request, LEGACY_SESSION_COOKIE);
+  if (!token) return null;
   // JWT verification is async — caller must await
-  return verifyJWT(match[1], env.SECRET_KEY);
+  return verifyJWT(token, env.SECRET_KEY);
+}
+
+// Move a legacy Domain=.thyfwxit.com session cookie to the host-only one, and delete the legacy
+// copy so subdomains stop receiving it. Skipped when the response already sets a session.
+function _withSessionCookieMigration(request, resp) {
+  const legacy = _readCookie(request, LEGACY_SESSION_COOKIE);
+  if (!legacy || !resp || resp.status === 101) return resp;
+  const setting = resp.headers.get('Set-Cookie') || '';
+  const out = new Response(resp.body, resp);
+  if (!setting.includes(SESSION_COOKIE + '=') && !_readCookie(request, SESSION_COOKIE)) {
+    // The JWT carries its own exp, so a far Max-Age can't extend it; 30 days matches a Google sign-in.
+    out.headers.append('Set-Cookie', sessionCookie(legacy, 30 * 24 * 3600));
+  }
+  out.headers.append('Set-Cookie', `${LEGACY_SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=0; Domain=.thyfwxit.com`);
+  return out;
 }
 
 function isOwner(session, env) {
@@ -559,6 +593,11 @@ export default {
   },
 
   async fetch(request, env, ctx) {
+    return _withSessionCookieMigration(request, await _route(request, env, ctx));
+  },
+};
+
+async function _route(request, env, ctx) {
     // Handle CORS preflight
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders(request) });
@@ -590,7 +629,8 @@ export default {
            path === '/api/leaderboard/submit' ||
            path === '/api/me/handle' ||
            path === '/api/me/confirm-adult' ||
-           path === '/api/lockout/register')) {
+           path === '/api/lockout/register' ||
+           path === '/auth/logout')) {
         const _csrfOrigin = request.headers.get('Origin') || '';
         const _csrfBot = request.headers.get('X-Bot-Secret') || '';
         if (!ALLOWED_ORIGINS.includes(_csrfOrigin) && !(env.BOT_SECRET && _safeEqual(_csrfBot, env.BOT_SECRET))) {
@@ -1141,7 +1181,7 @@ export default {
           console.log(`[AUTH] Login: ${payload.name} (${payload.email}) owner=${ownerCheck}`);
 
           const resp = json({ ok: true, name: payload.name, email: payload.email, picture: payload.picture, is_owner: ownerCheck }, 200, request);
-          resp.headers.set('Set-Cookie', `nexus_session=${token}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=${30*24*3600}; Domain=.thyfwxit.com`);
+          resp.headers.set('Set-Cookie', sessionCookie(token, 30 * 24 * 3600));
           if (!ownerCheck) _signinAlert(env, ctx, request, 'google', payload);
           return resp;
         } catch (e) {
@@ -1220,7 +1260,7 @@ export default {
         const userBlob = encodeURIComponent(JSON.stringify({ sub: payload.sub, name: payload.name, email: payload.email, picture: payload.picture, is_owner: ownerCheck }));
 
         const resp = new Response(null, { status: 303, headers: { Location: 'https://thyfwxit.com/nexus/' } });
-        resp.headers.append('Set-Cookie', `nexus_session=${token}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=${30*24*3600}; Domain=.thyfwxit.com`);
+        resp.headers.append('Set-Cookie', sessionCookie(token, 30 * 24 * 3600));
         resp.headers.append('Set-Cookie', `nexus_user_pickup=${userBlob}; Path=/; Secure; SameSite=None; Max-Age=60; Domain=.thyfwxit.com`);
         resp.headers.append('Set-Cookie', 'oauth_state=; Path=/auth; Max-Age=0');
         if (!ownerCheck) _signinAlert(env, ctx, request, 'google', payload);
@@ -1228,6 +1268,16 @@ export default {
       }
 
       // ── Guest Auth ──────────────────────────────────────────────────
+      // Sign out: delete the session cookie (both the host-only one and any legacy
+      // .thyfwxit.com copy). Before this, logging out only cleared localStorage and the
+      // HttpOnly token stayed in the browser for up to 30 days.
+      if (path === '/auth/logout' && method === 'POST') {
+        const resp = json({ ok: true }, 200, request);
+        resp.headers.append('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=0`);
+        resp.headers.append('Set-Cookie', `${LEGACY_SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=0; Domain=.thyfwxit.com`);
+        return resp;
+      }
+
       if (path === '/auth/guest' && method === 'POST') {
         // Block banned/blocked IPs from using guest mode as a bypass
         const guestIp = request.headers.get('CF-Connecting-IP') || '';
@@ -1264,7 +1314,7 @@ export default {
         };
         const token = await signJWT(payload, env.SECRET_KEY);
         const resp = json({ ok: true, name: 'Guest', email: 'guest@local', picture: '', is_owner: false }, 200, request);
-        resp.headers.set('Set-Cookie', `nexus_session=${token}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=${24*3600}; Domain=.thyfwxit.com`);
+        resp.headers.set('Set-Cookie', sessionCookie(token, 24 * 3600));
         _signinAlert(env, ctx, request, 'guest', { fp: guestFp });
         return resp;
       }
@@ -2159,5 +2209,4 @@ ${content}`;
       } catch (_) {}
       return json({ error: 'Internal server error' }, 500, request);
     }
-  },
-};
+}
