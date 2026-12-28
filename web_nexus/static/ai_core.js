@@ -582,7 +582,7 @@ function handleAITriggers(text) {
 }
 
 async function renderInlineWeather(loc) {
-    printToTerminal(`[WEATHER] "${loc}"…`, 'sys-msg');
+    printToTerminal(`[WEATHER] "${escapeHTML(loc)}"…`, 'sys-msg');
     try {
         const r = await window.NexusTools.callTool('weather', { location: loc });
         printToTerminal(`<strong style="color:var(--accent);">🌤️ ${escapeHTML(r.location)}:</strong> ${escapeHTML(r.description)} · ${r.temp_c}°C / ${r.temp_f}°F · feels ${r.feels_like_c}°C · humidity ${r.humidity}% · wind ${r.wind_kph} km/h`, 'ai-msg');
@@ -642,7 +642,7 @@ async function renderInlineSearch(query) {
 }
 
 async function renderInlineWiki(topic) {
-    printToTerminal(`[WIKI] querying "${topic}"…`, 'sys-msg');
+    printToTerminal(`[WIKI] querying "${escapeHTML(topic)}"…`, 'sys-msg');
     try {
         const r = await window.NexusTools.callTool('wiki', { topic });
         // Terminal-style render — bracketed header + ASCII separators, no Google-card vibes.
@@ -674,7 +674,7 @@ async function renderInlineWiki(topic) {
 }
 
 async function renderInlineMath(expression) {
-    printToTerminal(`[MATH] ${expression}…`, 'sys-msg');
+    printToTerminal(`[MATH] ${escapeHTML(expression)}…`, 'sys-msg');
     try {
         const r = await window.NexusTools.callTool('math', { expression });
         let out = '';

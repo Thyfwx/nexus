@@ -1900,9 +1900,20 @@ ${content}`;
         if (await isOwnerLive(session, env)) {
           return json({ ok: true, owner_exempt: true }, 200, request);
         }
-        const body = await request.json();
-        const seconds = Math.max(1, Math.min(parseInt(body.seconds || '0'), 86400)); // cap 24h
         const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+        // A lockout is only ever lengthened here, never shortened: before, a locked-out user could
+        // post {seconds:1} (or a non-number, which stored NaN and was then dropped) to free themselves.
+        // The rate limit stops anyone from hammering the shared locked_users value.
+        if (!(await _kvRateLimit(env, `lockreg:${clientIp}`, 5))) {
+          return json({ ok: false, error: 'Too many requests' }, 429, request);
+        }
+        let body = {};
+        try { body = await request.json(); } catch {}
+        const asked = Number.parseInt(body && body.seconds, 10);
+        if (!Number.isFinite(asked) || asked < 1) {
+          return json({ ok: false, error: 'seconds must be a positive number' }, 400, request);
+        }
+        const seconds = Math.min(asked, 86400); // cap 24h
         const email = session ? (session.email || '') : '';
         const unlockAtMs = Date.now() + (seconds * 1000);
 
@@ -1914,12 +1925,11 @@ ${content}`;
         for (const [k, v] of Object.entries(lockoutsRaw)) {
           if (typeof v === 'number' && v > gcNow) lockouts[k] = v;
         }
-        lockouts[`ip:${clientIp}`] = unlockAtMs;
-        if (email && email !== 'guest@local') {
-          lockouts[`email:${email}`] = unlockAtMs;
-        }
+        const extend = (k) => { lockouts[k] = Math.max(lockouts[k] || 0, unlockAtMs); };
+        extend(`ip:${clientIp}`);
+        if (email && email !== 'guest@local') extend(`email:${email}`);
         await env.NEXUS_KV.put('locked_users', JSON.stringify(lockouts));
-        return json({ ok: true, unlock_ms: unlockAtMs }, 200, request);
+        return json({ ok: true, unlock_ms: lockouts[`ip:${clientIp}`] }, 200, request);
       }
 
       if (path === '/api/lockout/check') {
