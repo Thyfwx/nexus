@@ -268,7 +268,13 @@ window._declineAdultGate = function() {
 function logout(force = false) {
     if (!force && !confirm("Terminate session?")) return;
     localStorage.removeItem('nexus_user_data');
-    window.location.href = './login.html';
+    // Ask the API to delete the HttpOnly session cookie too (JavaScript can't). Leave either way.
+    const leave = () => { window.location.href = './login.html'; };
+    try {
+        fetch(`${window.API_BASE || ''}/auth/logout`, { method: 'POST', credentials: 'include', keepalive: true })
+            .catch(() => {}).finally(leave);
+        setTimeout(leave, 1500);
+    } catch (_) { leave(); }
 }
 
 async function revealTerminal(name) {

@@ -142,7 +142,7 @@
 
         <h2>Cookies: exactly what's set</h2>
         <ul>
-            <li><strong><code>nexus_session</code></strong>: a JWT (JSON Web Token) containing your hashed user ID, display name, and email. HTTP-only (JavaScript cannot read it), Secure (only sent over HTTPS), SameSite=None, scoped to <code>.thyfwxit.com</code>. Expires after 30 days. Set when you sign in with Google or continue as guest. Cleared when you sign out.</li>
+            <li><strong><code>__Host-nexus_session</code></strong>: a JWT (JSON Web Token) containing your hashed user ID, display name, and email. HTTP-only (JavaScript cannot read it), Secure (only sent over HTTPS), SameSite=None, and sent only to <code>api.thyfwxit.com</code> (not to other thyfwxit.com subdomains). Expires after 30 days. Set when you sign in with Google or continue as guest. Cleared when you sign out.</li>
             <li><strong>AdSense cookies</strong>: set by Google's ad scripts when ads load. Used for ad personalization, frequency capping, and performance measurement. I do not control these cookies. You can opt out via Google's ad settings.</li>
             <li><strong>Google OAuth cookies</strong>: set temporarily during the sign-in flow. Managed by Google, not by me.</li>
             <li>I do not set any analytics cookies, tracking pixels, or fingerprinting scripts.</li>
