@@ -707,6 +707,7 @@ async function _route(request, env, ctx) {
            path === '/auth/guest' || // else any site can swap a visitor's session for a guest one
            path === '/api/leaderboard/submit' ||
            path === '/api/me/handle' ||
+           path === '/login/google/authorized' || // else any site can sign a visitor into the attacker's Google account
            path === '/api/me/confirm-adult' ||
            path === '/api/lockout/register' ||
            path === '/auth/logout')) {
